@@ -226,23 +226,33 @@
     ctx.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, c.width, c.height);
   }
 
-  /** Redraw every layer's slot from the video's current frame. */
+  /** Redraw every layer's slot from the video's current frame, the way the export frames it.
+   * A custom layer keeps its own crop ratio and is letterboxed (contain); game/face fill
+   * their slot (cover). */
   function drawLayers(v: HTMLVideoElement) {
+    const vw = v.videoWidth;
+    const vh = v.videoHeight;
+    if (!vw || !vh) return;
     for (const l of layers) {
       const c = layerPanes.get(l.id);
       if (!c) continue;
-      const vw = v.videoWidth;
-      const vh = v.videoHeight;
-      if (!vw || !vh) return;
-      const ctx = c.getContext('2d');
-      if (!ctx) continue;
       const dpr = Math.min(2, devicePixelRatio || 1);
       const cw = Math.max(1, Math.round(frameW * l.slot[2] * dpr));
       const ch = Math.max(1, Math.round(frameH * l.slot[3] * dpr));
       if (c.width !== cw || c.height !== ch) [c.width, c.height] = [cw, ch];
+      const ctx = c.getContext('2d');
+      if (!ctx) continue;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, cw, ch);
       const crop = l.crop ?? (l.kind === 'face' ? detectedFace ?? FULL_FRAME : FULL_FRAME);
       const [x, y, w, h] = crop;
-      ctx.drawImage(v, x * vw, y * vh, w * vw, h * vh, 0, 0, cw, ch);
+      const cropW = w * vw;
+      const cropH = h * vh;
+      // contain: keep the picture's own aspect inside the slot (no distortion)
+      const scale = Math.min(cw / cropW, ch / cropH);
+      const dw = cropW * scale;
+      const dh = cropH * scale;
+      ctx.drawImage(v, x * vw, y * vh, cropW, cropH, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
     }
   }
 
@@ -564,6 +574,13 @@
     max-width: none;
     object-fit: fill;
     will-change: transform;
+  }
+  /* In layered layouts the source video only feeds the layer canvases; hide it so no raw
+     frame shows through the gaps between slots. */
+  .media.gaming,
+  .media.custom {
+    opacity: 0;
+    pointer-events: none;
   }
   .media.crop {
     bottom: 0;

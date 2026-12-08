@@ -214,15 +214,20 @@ kamera**). Caption selalu berada di area gameplay, jadi tidak menutupi wajah.
 
 Ada juga format **Vertikal, custom layout** (baru, helper 0.9.0+): susun sampai **8 layer**
 di frame 9:16, masing-masing memakai area tertentu dari video yang sama. Posisi, ukuran,
-dan urutan tumpukannya bebas. Format mode gamer juga memakai sistem layer yang sama, jadi
-kamu bisa menambah lebih banyak area di luar gameplay+kamera lama.
+dan urutan tumpukannya bebas — di panel **Posisi di hasil**, geser & ubah ukuran kotak
+layer di frame vertikal; tiap layer punya **rasio bebas** (area di video bisa di-crop
+persegi, sinematik, atau apa pun, dan di-letterbox ke kotaknya tanpa distorsi). Format
+mode gamer juga memakai sistem layer yang sama, jadi kamu bisa menambah lebih banyak area
+di luar gameplay+kamera lama.
 
 - Helper mencari kamera wajah sendiri: wajah yang diam di satu tempat paling lama (wajah
   di dalam game datang dan pergi). Gameplay diambil dari tengah layar setinggi penuh.
 - Kurang pas? Di pratinjau, tekan **Atur area**: geser kotak tiap layer (seret sudut kanan
   bawah untuk ukuran; bisa juga dengan tombol panah dan +/−). **+ Tambah layer** menambah
   area baru (sampai 8), tombol **↑ ↓** mengubah urutan tumpukan, dan **hapus** membuangnya
-  (minimal 2 layer). Layer kamera tanpa area manual tetap dicari otomatis.
+  (minimal 2 layer). Layer kamera tanpa area manual tetap dicari otomatis. Untuk layer
+  custom, area di video bebas rasionya (tepi kanan/bawah & sudut untuk lebar/tinggi
+  terpisah), lalu kotak di frame hasil digeser & diubah ukurannya sendiri.
 - Layout yang kamu atur disimpan per video, jadi dipakai untuk semua klip dari video itu,
   termasuk ekspor massal. **Kembali ke otomatis** menghapus aturan tangan.
 

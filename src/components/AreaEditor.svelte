@@ -20,6 +20,9 @@
   }
   let { video, srcW, srcH, layers, onchange, onadd, onremove, onmove, onreset, ondone }: Props = $props();
 
+  /** The layer whose slot is being arranged in the output frame (custom layers only). */
+  let arranging = $state<string | null>(null);
+
   let frameEl: HTMLDivElement;
   let canvas: HTMLCanvasElement;
   let fw = $state(0);
@@ -28,6 +31,9 @@
   /** The crop a layer currently uses for drawing; automatic layers show the whole frame. */
   const cropOf = (l: Layer): Box => l.crop ?? [0, 0, 1, 1];
   const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+  /** Custom layers keep their crop as picked (free form); game/face stay locked to the slot. */
+  const isFree = (l: Layer) => l.kind === 'custom';
+  const pct = (v: number) => `${(v * 100).toFixed(3)}%`;
 
   function draw() {
     const ctx = canvas?.getContext('2d');
@@ -73,6 +79,46 @@
     return [clamp(cx - w / 2, 0, 1 - w), clamp(cy - hh / 2, 0, 1 - hh), w, hh];
   }
 
+  /** A custom crop resized freely: width and height are independent of each other. */
+  function resizedFree(start: Box, dx: number, dy: number): Box {
+    let [x, y, w, h] = start;
+    w = clamp(w + dx, 0.04, 1 - x);
+    h = clamp(h + dy, 0.04, 1 - y);
+    return [x, y, w, h];
+  }
+
+  /** Drag a custom layer's slot in the output frame: position and free-form size. */
+  function dragSlot(e: PointerEvent, l: Layer, mode: 'move' | 'e' | 's' | 'se') {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const target = e.currentTarget as HTMLElement;
+    target.setPointerCapture(e.pointerId);
+    const start = l.slot;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    const move = (ev: PointerEvent) => {
+      const dx = (ev.clientX - x0) / fw;
+      const dy = (ev.clientY - y0) / fh;
+      if (mode === 'move') {
+        onchange({ ...l, slot: [clamp(start[0] + dx, 0, 1 - start[2]), clamp(start[1] + dy, 0, 1 - start[3]), start[2], start[3]] });
+      } else {
+        let [x, y, w, h] = start;
+        if (mode === 'e' || mode === 'se') w = clamp(w + dx, 0.04, 1 - x);
+        if (mode === 's' || mode === 'se') h = clamp(h + dy, 0.04, 1 - y);
+        onchange({ ...l, slot: [x, y, w, h] });
+      }
+    };
+    const up = () => {
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', up);
+      target.removeEventListener('pointercancel', up);
+    };
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerup', up);
+    target.addEventListener('pointercancel', up);
+  }
+
   function drag(e: PointerEvent, l: Layer, mode: 'move' | 'resize') {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -87,6 +133,9 @@
       const dy = (ev.clientY - y0) / fh;
       if (mode === 'move') {
         onchange({ ...l, crop: [clamp(start[0] + dx, 0, 1 - start[2]), clamp(start[1] + dy, 0, 1 - start[3]), start[2], start[3]] });
+      } else if (isFree(l)) {
+        // Width and height respond to the pointer independently — the aspect is yours to set.
+        onchange({ ...l, crop: resizedFree(start, dx, dy) });
       } else {
         const fromX = ((start[2] + dx) * srcW) / (l.aspect * srcH);
         onchange({ ...l, crop: resized(start, l.aspect, Math.max(fromX, start[3] + dy)) });
@@ -115,55 +164,117 @@
       const [dx, dy] = moves[e.key];
       onchange({ ...l, crop: [clamp(b[0] + dx, 0, 1 - b[2]), clamp(b[1] + dy, 0, 1 - b[3]), b[2], b[3]] });
     } else if (e.key === '+' || e.key === '=') {
-      onchange({ ...l, crop: resizedCenter(b, l.aspect, b[3] * 1.05) });
+      onchange({ ...l, crop: isFree(l) ? resizedFree(b, 0.05 * b[2], 0.05 * b[3]) : resizedCenter(b, l.aspect, b[3] * 1.05) });
     } else if (e.key === '-' || e.key === '_') {
-      onchange({ ...l, crop: resizedCenter(b, l.aspect, b[3] / 1.05) });
+      onchange({ ...l, crop: isFree(l) ? resizedFree(b, -0.05 * b[2], -0.05 * b[3]) : resizedCenter(b, l.aspect, b[3] / 1.05) });
     } else return;
     e.preventDefault();
   }
 
-  const pct = (v: number) => `${(v * 100).toFixed(3)}%`;
   const canRemove = $derived(layers.length > MIN_LAYERS);
 </script>
 
 <div class="editor">
   <div class="ed-head">
     <span class="ed-title"><Icon name="crop" size={14} /> Atur area layer ({layers.length}/{MAX_LAYERS})</span>
-    <span class="ed-hint">Seret kotak pada video untuk memilih area tiap layer</span>
+    <span class="ed-hint">Pilih area di video (kiri) lalu posisikan layer di frame hasil (kanan)</span>
   </div>
-  <div class="ed-frame" style:aspect-ratio="{srcW} / {srcH}" bind:this={frameEl} bind:clientWidth={fw} bind:clientHeight={fh}>
-    <canvas bind:this={canvas} aria-hidden="true"></canvas>
-    {#each layers as l, i (l.id)}
-      {@const b = cropOf(l)}
-      {@const tone = i % 3 === 0 ? '' : i % 3 === 1 ? 'sec' : 'ter'}
-      <div
-        class="area {tone}"
-        style:left={pct(b[0])}
-        style:top={pct(b[1])}
-        style:width={pct(b[2])}
-        style:height={pct(b[3])}
-        role="slider"
-        tabindex="0"
-        aria-label="Area {l.label}. Panah untuk menggeser, plus atau minus untuk ukuran."
-        aria-valuetext="{(Math.round(b[0] * 100))}% dari kiri, {Math.round(b[1] * 100)}% dari atas, tinggi {Math.round(b[3] * 100)}%"
-        aria-valuenow={Math.round(b[3] * 100)}
-        onpointerdown={(e) => drag(e, l, 'move')}
-        onkeydown={(e) => key(e, l)}
-      >
-        <span class="tag">{l.label}{l.crop ? '' : ' · otomatis'}</span>
-        <span class="grip" aria-hidden="true" onpointerdown={(e) => drag(e, l, 'resize')}></span>
+  <div class="ed-two">
+    <div class="ed-frame" style:aspect-ratio="{srcW} / {srcH}" bind:this={frameEl} bind:clientWidth={fw} bind:clientHeight={fh}>
+      <canvas bind:this={canvas} aria-hidden="true"></canvas>
+      {#each layers as l, i (l.id)}
+        {@const b = cropOf(l)}
+        {@const tone = i % 3 === 0 ? '' : i % 3 === 1 ? 'sec' : 'ter'}
+        {@const active = arranging === l.id}
+        <div
+          class="area {tone} {active ? 'on' : ''}"
+          style:left={pct(b[0])}
+          style:top={pct(b[1])}
+          style:width={pct(b[2])}
+          style:height={pct(b[3])}
+          role="slider"
+          tabindex="0"
+          aria-label="Area {l.label}. Panah untuk menggeser, plus atau minus untuk ukuran."
+          aria-valuetext="{(Math.round(b[0] * 100))}% dari kiri, {Math.round(b[1] * 100)}% dari atas, lebar {Math.round(b[2] * 100)}%, tinggi {Math.round(b[3] * 100)}%"
+          aria-valuenow={Math.round(b[3] * 100)}
+          onpointerdown={(e) => drag(e, l, 'move')}
+          onkeydown={(e) => key(e, l)}
+        >
+          <span class="tag">{l.label}{l.crop ? '' : ' · otomatis'}</span>
+          {#if isFree(l)}
+            <i class="edge e" aria-hidden="true" onpointerdown={(e) => { e.stopPropagation(); dragSlot(e, l, 'e'); }}></i>
+            <i class="edge s" aria-hidden="true" onpointerdown={(e) => { e.stopPropagation(); dragSlot(e, l, 's'); }}></i>
+          {/if}
+          <span class="grip" aria-hidden="true" onpointerdown={(e) => drag(e, l, 'resize')}></span>
+        </div>
+      {/each}
+    </div>
+
+    {#if layers.some(isFree)}
+      <div class="frame-edit" aria-label="Posisi layer di frame hasil">
+        <div class="fe-head">
+          <span class="fe-title"><Icon name="layers" size={13} /> Posisi di hasil</span>
+          <span class="fe-hint">Seret kotak untuk memindahkan; tepi & sudut untuk ukuran</span>
+        </div>
+        <div class="fe-frame" style="aspect-ratio: 9 / 16">
+          {#each layers as l, i (l.id)}
+            {@const tone = i % 3 === 0 ? '' : i % 3 === 1 ? 'sec' : 'ter'}
+            {@const active = arranging === l.id}
+            {#if isFree(l)}
+              <div
+                class="slot {tone} {active ? 'on' : ''}"
+                style:left={pct(l.slot[0])}
+                style:top={pct(l.slot[1])}
+                style:width={pct(l.slot[2])}
+                style:height={pct(l.slot[3])}
+                role="slider"
+                tabindex="0"
+                aria-label="Posisi {l.label} di frame hasil"
+                aria-valuetext="lebar {Math.round(l.slot[2] * 100)}%, tinggi {Math.round(l.slot[3] * 100)}%"
+                aria-valuenow={Math.round(l.slot[3] * 100)}
+                onpointerdown={(e) => dragSlot(e, l, 'move')}
+                onkeydown={(e) => {
+                  const step = e.shiftKey ? 0.05 : 0.01;
+                  const m: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+                  if (m[e.key]) {
+                    const [dx, dy] = m[e.key];
+                    onchange({ ...l, slot: [clamp(l.slot[0] + dx, 0, 1 - l.slot[2]), clamp(l.slot[1] + dy, 0, 1 - l.slot[3]), l.slot[2], l.slot[3]] });
+                    e.preventDefault();
+                  }
+                }}
+              >
+                <span class="tag">{l.label}</span>
+                <i class="edge e" aria-hidden="true" onpointerdown={(e) => { e.stopPropagation(); dragSlot(e, l, 'e'); }}></i>
+                <i class="edge s" aria-hidden="true" onpointerdown={(e) => { e.stopPropagation(); dragSlot(e, l, 's'); }}></i>
+                <span class="grip" aria-hidden="true" onpointerdown={(e) => dragSlot(e, l, 'se')}></span>
+              </div>
+            {/if}
+          {/each}
+        </div>
       </div>
-    {/each}
+    {/if}
   </div>
+
   <div class="ed-list">
     {#each layers as l, i (l.id)}
-      <div class="row">
+      <div class="row {arranging === l.id ? 'on' : ''}">
         <button class="row-move" onclick={() => onmove?.(l.id, -1)} disabled={i === 0} aria-label="Naikkan {l.label}">
           <Icon name="arrow-up" size={14} />
         </button>
         <button class="row-move" onclick={() => onmove?.(l.id, 1)} disabled={i === layers.length - 1} aria-label="Turunkan {l.label}">
           <Icon name="arrow-down" size={14} />
         </button>
+        {#if isFree(l)}
+          <button
+            class="row-arr"
+            class:on={arranging === l.id}
+            onclick={() => (arranging = arranging === l.id ? null : l.id)}
+            aria-pressed={arranging === l.id}
+            title="Atur posisi di frame hasil"
+          >
+            <Icon name="layers" size={14} />
+          </button>
+        {/if}
         <span class="row-label">{l.label}{l.crop ? '' : ' · otomatis'}</span>
         <button class="row-del" onclick={() => onremove(l.id)} disabled={!canRemove} aria-label="Hapus {l.label}">
           <Icon name="trash" size={14} />
@@ -288,6 +399,114 @@
   }
   .area.ter .grip::after {
     background: #fbbf24;
+  }
+  .area.on,
+  .slot.on {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 0 26px -4px rgba(249, 115, 22, 0.9);
+  }
+  .edge {
+    position: absolute;
+    z-index: 2;
+    background: transparent;
+  }
+  .edge.e {
+    right: -6px;
+    top: 10%;
+    bottom: 10%;
+    width: 12px;
+    cursor: ew-resize;
+  }
+  .edge.s {
+    bottom: -6px;
+    left: 10%;
+    right: 10%;
+    height: 12px;
+    cursor: ns-resize;
+  }
+  .ed-two {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+  }
+  .frame-edit {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+  .fe-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 8px;
+  }
+  .fe-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .fe-hint {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .fe-frame {
+    position: relative;
+    width: 100%;
+    overflow: hidden;
+    border-radius: var(--radius-md);
+    background:
+      repeating-conic-gradient(#1a1a1a 0% 25%, #141414 0% 50%) 50% / 22px 22px,
+      #000;
+    touch-action: none;
+    user-select: none;
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .slot {
+    position: absolute;
+    border: 2px dashed var(--accent);
+    border-radius: 6px;
+    background: rgba(249, 115, 22, 0.18);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+    cursor: move;
+    touch-action: none;
+  }
+  .slot.sec {
+    border-color: #fff;
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .slot.ter {
+    border-color: #fbbf24;
+    background: rgba(251, 191, 36, 0.15);
+  }
+  .row-arr {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+  }
+  .row-arr:hover:not(:disabled) {
+    background: var(--raised);
+    color: var(--text);
+  }
+  .row-arr.on {
+    background: var(--accent-wash);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+  }
+  @media (max-width: 720px) {
+    .ed-two {
+      grid-template-columns: 1fr;
+    }
   }
   .ed-list {
     display: grid;

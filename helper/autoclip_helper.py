@@ -1214,21 +1214,39 @@ def clean_layers(raw):
     return out if len(out) >= 2 else None
 
 
-def boxes_to_pixels(boxes: list[tuple[list[float] | None, list[float], float]],
-                    iw: int, ih: int, out_w: int, out_h: int) -> list[tuple[tuple[int, int, int, int], tuple[int, int, int, int]]]:
-    """Layer crop/slot shares -> (crop, slot) pixel boxes, each in its own frame's shape.
+def boxes_to_pixels(layers: list[dict],
+                    iw: int, ih: int, out_w: int, out_h: int) -> list[tuple[tuple[int, int, int, int], tuple[int, int, int, int], str]]:
+    """Layer crop/slot shares -> (crop, slot pixel box, fit mode).
 
-    A crop of None becomes the whole source frame (the caller substitutes a face box before
-    this); a slot keeps its own aspect, cropped to fit.
+    A custom layer keeps its crop exactly as picked (free form); the picture is then scaled
+    to *contain* the slot (letterboxed, never stretched). Game and face layers keep the old
+    behaviour: the crop is reshaped to the slot's aspect (cover) so the webcam/gameplay fill
+    their slot, including when the area was found automatically.
     """
     out = []
-    for crop, slot, aspect in boxes:
-        crop_px = fit_box(crop or [0.0, 0.0, 1.0, 1.0], iw, ih, aspect) if crop else (0, 0, iw, ih)
-        # The slot is already sized by the web app; just round to even pixels for the encoder.
+    for ly in layers:
+        kind = ly["kind"]
+        slot = ly["slot"]
         sx, sy, sw, sh = slot
         sw = max(2, round(sw * out_w) // 2 * 2)
         sh = max(2, round(sh * out_h) // 2 * 2)
-        out.append((crop_px, (round(sx * out_w), round(sy * out_h), sw, sh)))
+        slot_px = (round(sx * out_w), round(sy * out_h), sw, sh)
+        crop = ly["crop"]
+        if kind in ("game", "face"):
+            crop_px = fit_box(crop or [0.0, 0.0, 1.0, 1.0], iw, ih, ly["aspect"])
+            out.append((crop_px, slot_px, "cover"))
+        else:
+            if crop:
+                x, y, w, h = (max(0.0, min(1.0, float(v))) for v in crop)
+                cx, cy = round(x * iw), round(y * ih)
+                cw = max(2, round(w * iw) // 2 * 2)
+                ch = max(2, round(h * ih) // 2 * 2)
+                cx = min(max(cx, 0), iw - cw)
+                cy = min(max(cy, 0), ih - ch)
+                crop_px = (cx, cy, cw, ch)
+            else:
+                crop_px = (0, 0, iw, ih)
+            out.append((crop_px, slot_px, "contain"))
     return out
 
 
@@ -1613,20 +1631,30 @@ def layout_graph(src: str, out: str, layout: str, ih: int, crop_w: int, crop_exp
     return f"{src}scale={out_w}:{out_h},setsar=1{out}"  # "same": the scenes as they are
 
 
-def multi_layer_graph(src: str, boxes: list[tuple[tuple[int, int, int, int], tuple[int, int, int, int]]],
+def multi_layer_graph(src: str, boxes: list[tuple[tuple[int, int, int, int], tuple[int, int, int, int], str]],
                       out_w: int, out_h: int, tag: str, out: str) -> str:
     """Stacks any number of cropped pieces of one video onto a black 9:16 frame.
 
-    boxes[i] = (crop box in the source, slot box in the output frame), all in pixels. Each
-    piece is cropped, scaled to its slot and overlaid there; `shortest` ends the frame at the
-    video's own length instead of the endless black background.
+    boxes[i] = (crop box in the source, slot box in the output frame, fit mode), all in
+    pixels. "cover" scales the crop to fill the slot (game/face layers, like the original
+    fixed slots); "contain" letterboxes it inside the slot so a free-form custom crop is
+    never stretched. `shortest` ends the frame at the video's own length instead of the
+    endless black background.
     """
     n = len(boxes)
-    parts = [f"{src}split={n}"]
-    for i, (crop, slot) in enumerate(boxes):
+    outs = "".join(f"[s{i}]" for i in range(n))
+    parts = [f"{src}split={n}{outs}"]
+    for i, (crop, slot, mode) in enumerate(boxes):
         cx, cy, cw, ch = crop
         sx, sy, sw, sh = slot
-        parts.append(f"[l{i}]crop={cw}:{ch}:{cx}:{cy},scale={sw}:{sh},setsar=1[p{i}]")
+        if mode == "contain":
+            # Scale to fit inside the slot, then pad to the slot's exact size (black bars).
+            parts.append(
+                f"[s{i}]crop={cw}:{ch}:{cx}:{cy},scale={sw}:{sh}:force_original_aspect_ratio=decrease,"
+                f"pad={sw}:{sh}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[p{i}]"
+            )
+        else:
+            parts.append(f"[s{i}]crop={cw}:{ch}:{cx}:{cy},scale={sw}:{sh},setsar=1[p{i}]")
     parts.append(f"color=c=black:s={out_w}x{out_h}:r=30[bg{tag}]")
     prev = f"bg{tag}"
     for i in range(n):
@@ -1894,19 +1922,19 @@ def _run_export_job(job: dict, params: dict):
                 # A face area without a hand-picked crop is looked up in the previews, else
                 # scanned for; a game/custom area without a crop keeps the whole frame.
                 for i, m in enumerate(metas):
-                    pixel_layers = []
+                    per_scene = []
                     for ly in layers:
-                        crop = ly["crop"]
-                        if crop is None and ly["kind"] == "face":
-                            crop = _find_facecam(job, url, segs[i:i + 1], raws[i:i + 1], [m])
-                            if crop is None:
-                                crop = [0.0, 0.0, 1.0, 1.0]
+                        c = dict(ly)
+                        if c["crop"] is None and c["kind"] == "face":
+                            c["crop"] = _find_facecam(job, url, segs[i:i + 1], raws[i:i + 1], [m])
+                            if c["crop"] is None:
+                                c["crop"] = [0.0, 0.0, 1.0, 1.0]
                                 facecam_note = "Kamera wajah tidak terdeteksi, jadi bagian kamera memakai seluruh layar. " \
                                                "Atur area kamera di pratinjau."
                                 if facecam_note not in notes:
                                     notes.append(facecam_note)
-                        pixel_layers.append((crop, ly["slot"], ly["aspect"]))
-                    boxes[i] = boxes_to_pixels(pixel_layers, m["width"], m["height"], out_w, out_h)
+                        per_scene.append(c)
+                    boxes[i] = boxes_to_pixels(per_scene, m["width"], m["height"], out_w, out_h)
                 # Captions stay over the gameplay, never on the camera.
                 game_slot = next((ly["slot"] for ly in layers if ly["kind"] == "game"), [0.0, 0.0, 1.0, 2 / 3])
                 area = (round(game_slot[1] * out_h), round(game_slot[3] * out_h))
