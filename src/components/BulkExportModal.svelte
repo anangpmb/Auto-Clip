@@ -5,13 +5,15 @@
   import WatermarkSettings from './WatermarkSettings.svelte';
   import Icon from './ui/Icon.svelte';
   import Modal from './ui/Modal.svelte';
+  import Switch from './ui/Switch.svelte';
   import type { Clip, Settings, Word } from '../lib/types';
   import { scenesOf, timelineCues } from '../lib/compilation';
   import {
     checkExportStatus,
     exportZipUrl,
     BLUR_LAYOUT_HELPER_VERSION,
-    GAMING_HELPER_VERSION,
+    EXPORT_HELPER_VERSION as EXPORT_BASE_VERSION,
+    LAYERS_HELPER_VERSION,
     getExportDownloadUrl,
     startExport,
     versionBefore,
@@ -60,7 +62,13 @@
   const pickedTotal = $derived(scenes.filter((s) => picked.includes(s.id)).reduce((t, s) => t + s.end - s.start, 0));
   let watermarkText = $state(untrack(() => videoChannel));
   const watermark = $derived(resolveWatermark(settings.watermark, videoChannel, watermarkText));
-  const baseRequiredVersion = $derived(settings.aspectRatio === '9:16_blur' ? BLUR_LAYOUT_HELPER_VERSION : GAMING_HELPER_VERSION);
+  const baseRequiredVersion = $derived(
+    settings.aspectRatio === '9:16_gaming' || settings.aspectRatio === '9:16_custom'
+      ? LAYERS_HELPER_VERSION
+      : settings.aspectRatio === '9:16_blur'
+        ? BLUR_LAYOUT_HELPER_VERSION
+        : EXPORT_BASE_VERSION,
+  );
   const requiredVersion = $derived(
     watermark && versionBefore(baseRequiredVersion, WATERMARK_HELPER_VERSION) ? WATERMARK_HELPER_VERSION : baseRequiredVersion,
   );
@@ -85,7 +93,7 @@
   async function start() {
     starting = true;
     failure = '';
-    const layout = loadLayout(videoId);
+    const layout = loadLayout(videoId, settings.gamingFaceTop);
     const chosen = scenes.map((s, i) => ({ s, n: i + 1 })).filter(({ s }) => picked.includes(s.id));
     const out: Row[] = [];
     try {
@@ -103,10 +111,11 @@
           captionPosition: settings.captionPosition,
           cues: settings.captionEnabled ? timelineCues(words, [s], { uppercase: settings.captionUppercase }) : [],
           watermark: watermark ?? undefined,
-          gaming:
-            settings.aspectRatio === '9:16_gaming'
-              ? { face: layout.face, game: layout.game, faceTop: settings.gamingFaceTop }
+          layers:
+            settings.aspectRatio === '9:16_gaming' || settings.aspectRatio === '9:16_custom'
+              ? layout.layers
               : undefined,
+          audioBoost: settings.audioBoost,
         });
         out.push({ id: s.id, n, title: s.title, jobId, state: 'queued', progress: 0, message: 'Menunggu giliran...' });
       }
@@ -196,16 +205,23 @@
 
       <section class="group">
         <h3 class="group-title">Format</h3>
-        <FormatPicker bind:settings gamingReady={!outdated} gamingVersion={GAMING_HELPER_VERSION} />
-        {#if settings.aspectRatio === '9:16_gaming'}
+        <FormatPicker bind:settings layersReady={!outdated} layersVersion={LAYERS_HELPER_VERSION} />
+        {#if settings.aspectRatio === '9:16_gaming' || settings.aspectRatio === '9:16_custom'}
           <div class="notice">
             <Icon name="info" />
             <span>
-              Area kamera dan gameplay memakai yang terakhir kamu atur di pratinjau video ini. Kalau belum pernah diatur, kamera wajah
-              dicari otomatis di tiap klip.
+              Layar memakai yang terakhir kamu atur di pratinjau video ini. Kalau belum pernah diatur, kamera wajah dicari otomatis di
+              tiap klip.
             </span>
           </div>
         {/if}
+      </section>
+
+      <section class="group">
+        <h3 class="group-title">Audio</h3>
+        <label class="check-row">
+          <Switch bind:checked={settings.audioBoost} /> Naikkan audio +15 dB
+        </label>
       </section>
 
       <section class="group">

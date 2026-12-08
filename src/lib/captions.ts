@@ -4,7 +4,7 @@ import { watermarkDrawtext } from './watermark';
 
 export type CaptionStyle = 'viral' | 'box' | 'classic' | 'neon';
 export type CaptionPosition = 'bottom' | 'center' | 'top';
-export type AspectRatio = '16:9' | '9:16_blur' | '9:16_crop' | '9:16_gaming';
+export type AspectRatio = '16:9' | '9:16_blur' | '9:16_crop' | '9:16_gaming' | '9:16_custom';
 
 export interface CaptionWord {
   start: number; // in seconds relative to clip start
@@ -335,7 +335,8 @@ export function buildExportCommand(
   if (aspectRatio === '9:16_blur') {
     filter = `[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[bg];[0:v]scale=1080:1280:force_original_aspect_ratio=increase,crop=1080:1280[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2`;
     if (burnCaptions) filter += `,subtitles='${srtName}'`;
-  } else if (aspectRatio === '9:16_crop') {
+  } else if (aspectRatio === '9:16_crop' || aspectRatio === '9:16_custom') {
+    // The manual command has no layout engine; custom falls back to a centred 9:16 crop.
     filter = `crop=ih*9/16:ih,scale=1080:1920`;
     if (burnCaptions) filter += `,subtitles='${srtName}'`;
   } else if (burnCaptions) {

@@ -41,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlparse
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 DEFAULT_PORT = 8765
 DEV_ORIGINS = {
     "http://localhost:5173",
@@ -408,7 +408,7 @@ DATA_DIR = os.path.join(os.path.expanduser("~"), ".autoclip")
 YUNET_URL = "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
 YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
 OPTIONAL_PACKAGES = (("cv2", "opencv-python-headless"), ("PIL", "pillow"))
-ASPECTS = ("16:9", "9:16_blur", "9:16_crop", "9:16_gaming")
+ASPECTS = ("16:9", "9:16_blur", "9:16_crop", "9:16_gaming", "9:16_custom")
 # Gamer mode: gameplay over the top two thirds of the 1080x1920 frame, the webcam in the last third.
 GAME_SLOT = (1080, 1280)
 FACE_SLOT = (1080, 640)
@@ -1185,6 +1185,53 @@ def clean_box(raw) -> list[float] | None:
     return [min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0), min(w, 1.0), min(h, 1.0)]
 
 
+def clean_layers(raw):
+    """The multi-layer layout from the web app: [{crop, slot, aspect, ...}], or None.
+
+    Each crop/slot is [x, y, w, h] in shares of the source / output frame. Layers are used
+    for gamer mode and the custom 9:16 layout; a missing crop means automatic (whole frame,
+    or the webcam for a face area, decided by the caller).
+    """
+    if not isinstance(raw, list) or not raw:
+        return None
+    out = []
+    for r in raw:
+        if not isinstance(r, dict):
+            continue
+        crop = clean_box(r.get("crop"))
+        slot = clean_box(r.get("slot"))
+        aspect = r.get("aspect")
+        if not slot:
+            continue
+        out.append({
+            "id": str(r.get("id", "")),
+            "kind": str(r.get("kind", "custom")),
+            "label": str(r.get("label", "Layer")),
+            "crop": crop,
+            "slot": slot,
+            "aspect": float(aspect) if isinstance(aspect, (int, float)) and aspect > 0 else 16.0 / 9.0,
+        })
+    return out if len(out) >= 2 else None
+
+
+def boxes_to_pixels(boxes: list[tuple[list[float] | None, list[float], float]],
+                    iw: int, ih: int, out_w: int, out_h: int) -> list[tuple[tuple[int, int, int, int], tuple[int, int, int, int]]]:
+    """Layer crop/slot shares -> (crop, slot) pixel boxes, each in its own frame's shape.
+
+    A crop of None becomes the whole source frame (the caller substitutes a face box before
+    this); a slot keeps its own aspect, cropped to fit.
+    """
+    out = []
+    for crop, slot, aspect in boxes:
+        crop_px = fit_box(crop or [0.0, 0.0, 1.0, 1.0], iw, ih, aspect) if crop else (0, 0, iw, ih)
+        # The slot is already sized by the web app; just round to even pixels for the encoder.
+        sx, sy, sw, sh = slot
+        sw = max(2, round(sw * out_w) // 2 * 2)
+        sh = max(2, round(sh * out_h) // 2 * 2)
+        out.append((crop_px, (round(sx * out_w), round(sy * out_h), sw, sh)))
+    return out
+
+
 def crop_x_expression(keys: list[tuple[float, float]]) -> str:
     """Piecewise-linear x(t) as a flat sum of clamped ramps (ffmpeg crop evaluates it per frame).
 
@@ -1537,11 +1584,14 @@ def segment_frames(durations: list[float], rate: str) -> list[int]:
 
 
 def layout_graph(src: str, out: str, layout: str, ih: int, crop_w: int, crop_expr: str | None,
-                 out_w: int, out_h: int, tag: str = "", gaming=None) -> str:
+                 out_w: int, out_h: int, tag: str = "", gaming=None, layers=None) -> str:
     """Filters that place one video in the output frame the way the chosen format does.
 
-    gaming: (gameplay box, camera box, camera on top) in pixels, for the gamer layout.
+    gaming/layers: list of (crop box, slot box) in pixels, for the multi-layer layouts
+    (gamer mode and the custom 9:16 layout). `layers` takes precedence over `gaming`.
     """
+    if layout in ("gaming", "custom"):
+        return multi_layer_graph(src, layers if layers is not None else gaming, out_w, out_h, tag, out)
     if layout == "crop":
         return f"{src}crop=w={crop_w}:h={ih}:x='{crop_expr}':y=0,scale={out_w}:{out_h},setsar=1{out}"
     if layout == "blur":
@@ -1560,13 +1610,32 @@ def layout_graph(src: str, out: str, layout: str, ih: int, crop_w: int, crop_exp
             f"{src}scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,"
             f"pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2,setsar=1{out}"
         )
-    if layout == "gaming":
-        (gx, gy, gw, gh), (fx, fy, fw, fh), face_top = gaming
-        game = f"[gs{tag}]crop={gw}:{gh}:{gx}:{gy},scale={GAME_SLOT[0]}:{GAME_SLOT[1]},setsar=1[gt{tag}]"
-        face = f"[fs{tag}]crop={fw}:{fh}:{fx}:{fy},scale={FACE_SLOT[0]}:{FACE_SLOT[1]},setsar=1[ft{tag}]"
-        order = f"[ft{tag}][gt{tag}]" if face_top else f"[gt{tag}][ft{tag}]"
-        return f"{src}split=2[gs{tag}][fs{tag}];{game};{face};{order}vstack=inputs=2,setsar=1{out}"
     return f"{src}scale={out_w}:{out_h},setsar=1{out}"  # "same": the scenes as they are
+
+
+def multi_layer_graph(src: str, boxes: list[tuple[tuple[int, int, int, int], tuple[int, int, int, int]]],
+                      out_w: int, out_h: int, tag: str, out: str) -> str:
+    """Stacks any number of cropped pieces of one video onto a black 9:16 frame.
+
+    boxes[i] = (crop box in the source, slot box in the output frame), all in pixels. Each
+    piece is cropped, scaled to its slot and overlaid there; `shortest` ends the frame at the
+    video's own length instead of the endless black background.
+    """
+    n = len(boxes)
+    parts = [f"{src}split={n}"]
+    for i, (crop, slot) in enumerate(boxes):
+        cx, cy, cw, ch = crop
+        sx, sy, sw, sh = slot
+        parts.append(f"[l{i}]crop={cw}:{ch}:{cx}:{cy},scale={sw}:{sh},setsar=1[p{i}]")
+    parts.append(f"color=c=black:s={out_w}x{out_h}:r=30[bg{tag}]")
+    prev = f"bg{tag}"
+    for i in range(n):
+        sx, sy, _, _ = boxes[i][1]
+        nxt = f"o{tag}{i}"
+        parts.append(f"[{prev}][p{i}]overlay={sx}:{sy}:shortest=1:format=auto[{nxt}]")
+        prev = nxt
+    parts.append(f"[{prev}]setsar=1{out}")
+    return ";".join(parts)
 
 
 def join_graph(scenes: list[str], audio: list[bool], durations: list[float], rate: str) -> str:
@@ -1800,24 +1869,47 @@ def _run_export_job(job: dict, params: dict):
                 notes.append(f"Di adegan {', '.join(map(str, faceless))} tidak ada wajah terdeteksi, "
                              "jadi di sana dipakai potongan tengah.")
 
-            # Gamer mode: one gameplay box and one webcam box for every scene of the video.
+            # Multi-layer layouts (gamer mode and the custom 9:16 layout): regions of the
+            # source crop into slots of the frame. The web app sends `layers`; older
+            # clients still send the two fixed boxes under `gaming`.
             boxes: list = [None] * n
             area = None
-            if layout == "gaming":
-                g = params.get("gaming") if isinstance(params.get("gaming"), dict) else {}
-                face_top = bool(g.get("faceTop"))
-                game_box = clean_box(g.get("game")) or [0.0, 0.0, 1.0, 1.0]
-                face_box = clean_box(g.get("face")) or _find_facecam(job, url, segs, raws, metas)
-                if face_box is None:
-                    face_box = [0.0, 0.0, 1.0, 1.0]
-                    notes.append("Kamera wajah tidak terdeteksi, jadi bagian kamera memakai seluruh layar. "
-                                 "Atur area kamera di pratinjau.")
-                boxes = [
-                    (fit_box(game_box, m["width"], m["height"], GAME_SLOT[0] / GAME_SLOT[1]),
-                     fit_box(face_box, m["width"], m["height"], FACE_SLOT[0] / FACE_SLOT[1]), face_top)
-                    for m in metas
-                ]
-                area = (FACE_SLOT[1], GAME_SLOT[1]) if face_top else (0, GAME_SLOT[1])
+            if layout in ("gaming", "custom"):
+                layers = clean_layers(params.get("layers"))
+                if layers is None and layout == "gaming":
+                    g = params.get("gaming") if isinstance(params.get("gaming"), dict) else {}
+                    face_top = bool(g.get("faceTop"))
+                    layers = [
+                        {"id": "game", "kind": "game", "label": "Gameplay",
+                         "crop": clean_box(g.get("game")) or [0.0, 0.0, 1.0, 1.0],
+                         "slot": ([0.0, 1 / 3, 1.0, 2 / 3] if face_top else [0.0, 0.0, 1.0, 2 / 3]),
+                         "aspect": GAME_SLOT[0] / GAME_SLOT[1]},
+                        {"id": "face", "kind": "face", "label": "Kamera",
+                         "crop": clean_box(g.get("face")),
+                         "slot": ([0.0, 0.0, 1.0, 1 / 3] if face_top else [0.0, 2 / 3, 1.0, 1 / 3]),
+                         "aspect": FACE_SLOT[0] / FACE_SLOT[1]},
+                    ]
+                if layers is None:
+                    raise UserError("Layout layer tidak ditemukan. Buka pratinjau lalu atur layer dulu.")
+                # A face area without a hand-picked crop is looked up in the previews, else
+                # scanned for; a game/custom area without a crop keeps the whole frame.
+                for i, m in enumerate(metas):
+                    pixel_layers = []
+                    for ly in layers:
+                        crop = ly["crop"]
+                        if crop is None and ly["kind"] == "face":
+                            crop = _find_facecam(job, url, segs[i:i + 1], raws[i:i + 1], [m])
+                            if crop is None:
+                                crop = [0.0, 0.0, 1.0, 1.0]
+                                facecam_note = "Kamera wajah tidak terdeteksi, jadi bagian kamera memakai seluruh layar. " \
+                                               "Atur area kamera di pratinjau."
+                                if facecam_note not in notes:
+                                    notes.append(facecam_note)
+                        pixel_layers.append((crop, ly["slot"], ly["aspect"]))
+                    boxes[i] = boxes_to_pixels(pixel_layers, m["width"], m["height"], out_w, out_h)
+                # Captions stay over the gameplay, never on the camera.
+                game_slot = next((ly["slot"] for ly in layers if ly["kind"] == "game"), [0.0, 0.0, 1.0, 2 / 3])
+                area = (round(game_slot[1] * out_h), round(game_slot[3] * out_h))
 
             captions = None
             if cues:
@@ -1838,15 +1930,25 @@ def _run_export_job(job: dict, params: dict):
             if many:
                 scenes = [
                     layout_graph(f"[s{i}]", f"[l{i}]", layout, m["height"], crop_ws[i], exprs[i], out_w, out_h,
-                                 tag=str(i), gaming=boxes[i])
+                                 tag=str(i), gaming=boxes[i], layers=boxes[i])
                     for i, m in enumerate(metas)
                 ]
                 graph = join_graph(scenes, [m["audio"] for m in metas], [e - s for s, e in segs],
                                    frame_rate(metas[0]["fps"]))
                 sound = ["-map", "[aout]"]
             else:
-                graph = layout_graph("[0:v]", "[base]", layout, ih, crop_ws[0], exprs[0], out_w, out_h, gaming=boxes[0])
+                graph = layout_graph("[0:v]", "[base]", layout, ih, crop_ws[0], exprs[0], out_w, out_h,
+                                     gaming=boxes[0], layers=boxes[0])
                 sound = ["-map", "0:a?"]
+
+            # +15 dB on the finished sound, once. Compilations boost after the concat so the
+            # scenes' own levels stay untouched (they were mixed before the volume stage).
+            if params.get("audioBoost"):
+                if many:
+                    graph += ";[aout]volume=15dB[aout]"
+                elif metas[0].get("audio"):
+                    graph += ";[0:a]volume=15dB[aout]"
+                sound = ["-map", "[aout]"]
             cmd = [ffmpeg_bin, "-hide_banner", "-y"]
             for raw in raws:
                 cmd += ["-i", raw]

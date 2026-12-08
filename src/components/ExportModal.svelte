@@ -16,8 +16,8 @@
     BLUR_LAYOUT_HELPER_VERSION,
     COMPILATION_HELPER_VERSION,
     EXPORT_HELPER_VERSION,
-    GAMING_HELPER_VERSION,
     getExportDownloadUrl,
+    LAYERS_HELPER_VERSION,
     OUTRO_HELPER_VERSION,
     PREVIEW_HELPER_VERSION,
     startExport,
@@ -85,25 +85,27 @@
   const captionPosition = $derived(settings.captionPosition);
   const uppercase = $derived(settings.captionUppercase);
   const gamingMode = $derived(aspectRatio === '9:16_gaming');
+  const customMode = $derived(aspectRatio === '9:16_custom');
+  const layeredMode = $derived(gamingMode || customMode);
   const sourceUrl = $derived(videoUrl || `https://www.youtube.com/watch?v=${videoId}`);
   /** Per-export text, starting from this video's channel; position and style stay in settings. */
   let watermarkText = $state(untrack(() => videoChannel));
   const watermark = $derived(resolveWatermark(settings.watermark, videoChannel, watermarkText));
 
-  // Gamer mode areas picked by hand belong to the video (a webcam stays put), so every clip shares them.
-  // The dialog opens for one video, so the areas saved when it opened are the ones to start from.
-  const saved = untrack(() => loadLayout(videoId));
-  let faceBox = $state<Box | null>(saved.face);
-  let gameBox = $state<Box | null>(saved.game);
+  // Multi-layer layouts (gamer mode, custom 9:16) belong to the video: a webcam or game
+  // area stays put, so every clip shares them. The dialog opens for one video, so the
+  // layout saved when it opened is the one to start from.
+  const saved = untrack(() => loadLayout(videoId, settings.gamingFaceTop));
+  let layers = $state(saved.layers);
   let detectedFace = $state<Box | null>(null);
-  $effect(() => saveLayout(videoId, { face: $state.snapshot(faceBox), game: $state.snapshot(gameBox) }));
+  $effect(() => saveLayout(videoId, { layers: $state.snapshot(layers) }));
 
   /** Set by the preview; the export reuses its face path so both frame the subject alike. */
   let previewId = $state('');
-  const gamingReady = $derived(!versionBefore(helperHealth?.version, GAMING_HELPER_VERSION));
+  const layersReady = $derived(!versionBefore(helperHealth?.version, LAYERS_HELPER_VERSION));
   const previewVersion = $derived(
-    gamingMode
-      ? GAMING_HELPER_VERSION
+    layeredMode
+      ? LAYERS_HELPER_VERSION
       : aspectRatio === '9:16_blur'
         ? BLUR_LAYOUT_HELPER_VERSION
         : many
@@ -111,8 +113,8 @@
           : PREVIEW_HELPER_VERSION,
   );
   const baseExportVersion = $derived(
-    gamingMode
-      ? GAMING_HELPER_VERSION
+    layeredMode
+      ? LAYERS_HELPER_VERSION
       : aspectRatio === '9:16_blur'
         ? BLUR_LAYOUT_HELPER_VERSION
         : many
@@ -124,7 +126,7 @@
     watermark && versionBefore(baseExportVersion, WATERMARK_HELPER_VERSION) ? WATERMARK_HELPER_VERSION : baseExportVersion,
   );
   const tooLongText = 'Total kompilasi lebih dari 10 menit. Keluarkan atau pendekkan beberapa adegan.';
-  const what = $derived(gamingMode ? 'Mode gamer' : many ? 'Kompilasi' : 'Pratinjau');
+  const what = $derived(layeredMode ? 'Mode layer' : many ? 'Kompilasi' : 'Pratinjau');
   const previewBlocked = $derived(
     tooLong
       ? tooLongText
@@ -161,7 +163,7 @@
     const out: string[] = [];
     if (!helperHealth?.ok || helperOutdated) return out;
     if (!helperHealth.ffmpeg) out.push('FFmpeg belum terpasang di komputer ini (Mac: brew install ffmpeg, Windows: winget install ffmpeg).');
-    if ((aspectRatio === '9:16_crop' || gamingMode) && helperHealth.face_detect === false)
+    if ((aspectRatio === '9:16_crop' || layeredMode) && helperHealth.face_detect === false)
       out.push('Deteksi wajah belum terpasang di helper, jadi wajah tidak dicari otomatis. Buka ulang helper lewat launcher AutoClip untuk memasangnya.');
     if (captionEnabled && helperHealth.captions === false)
       out.push('Komponen caption (Pillow) belum terpasang di helper, jadi caption akan dilewati. Buka ulang helper lewat launcher AutoClip untuk memasangnya.');
@@ -178,9 +180,10 @@
 
   const safeTitle = $derived(title.replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '_') || 'klip');
 
-  // The manual command cuts one stretch, so it is only offered for a single clip.
+  // The manual command cuts one stretch, so it is only offered for a single clip and
+  // cannot express a multi-layer layout (that needs the helper's own renderer).
   const exportCmd = $derived(
-    scenes.length === 1 && !gamingMode
+    scenes.length === 1 && !layeredMode
       ? buildExportCommand(sourceUrl, scenes[0].start, scenes[0].end, title, {
           aspectRatio,
           burnCaptions: captionEnabled,
@@ -228,9 +231,8 @@
         cues,
         watermark: watermark ?? undefined,
         previewId: previewId || undefined,
-        gaming: gamingMode
-          ? { face: $state.snapshot(faceBox) ?? detectedFace, game: $state.snapshot(gameBox), faceTop: settings.gamingFaceTop }
-          : undefined,
+        layers: layeredMode ? $state.snapshot(layers) : undefined,
+        audioBoost: settings.audioBoost,
         sfxId,
         outro: outroEnabled ? { transition: outroTransition, duration: outroDuration } : undefined,
       });
@@ -322,10 +324,8 @@
           {captionEnabled}
           {captionStyle}
           {captionPosition}
-          faceTop={settings.gamingFaceTop}
           bind:previewId
-          bind:faceBox
-          bind:gameBox
+          bind:layers
           bind:detectedFace
         />
       {/if}
@@ -396,7 +396,15 @@
 
       <section class="group">
         <h3 class="group-title">Format</h3>
-        <FormatPicker bind:settings {gamingReady} gamingVersion={GAMING_HELPER_VERSION} />
+        <FormatPicker bind:settings {layersReady} layersVersion={LAYERS_HELPER_VERSION} />
+      </section>
+
+      <section class="group">
+        <h3 class="group-title">Audio</h3>
+        <label class="check-row">
+          <Switch bind:checked={settings.audioBoost} /> Naikkan audio +15 dB
+        </label>
+        <p class="hint">Terkadang perlu memakai -af volume pada klip yang suaranya pelan. Butuh helper {LAYERS_HELPER_VERSION} atau lebih baru.</p>
       </section>
 
       <section class="group">

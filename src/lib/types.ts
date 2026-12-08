@@ -110,7 +110,28 @@ export interface Settings {
   captionUppercase: boolean;
   /** Source-channel watermark preferences; the text itself comes from each video. */
   watermark: WatermarkSettings;
-  aspectRatio: '16:9' | '9:16_blur' | '9:16_crop' | '9:16_gaming';
+  aspectRatio: '16:9' | '9:16_blur' | '9:16_crop' | '9:16_gaming' | '9:16_custom';
   /** Gamer mode: the webcam above the gameplay instead of below it. */
   gamingFaceTop: boolean;
+  /** Boost the exported audio by +15 dB (applied by the helper when rendering). */
+  audioBoost: boolean;
+}
+
+/**
+ * One region of the source video placed into a slot of the output frame.
+ * A multi-layer layout (gamer mode or the custom 9:16 layout) is just a list of these.
+ * Both `crop` and `slot` are [x, y, width, height] as shares of their frame.
+ */
+export interface Layer {
+  id: string;
+  /** 'face' areas may be picked by face detection instead of by hand. */
+  kind: 'game' | 'face' | 'custom';
+  label: string;
+  /** The region of the source video. null means automatic: face detection for a face area,
+   * otherwise the whole frame centred. */
+  crop: [number, number, number, number] | null;
+  /** Where the cropped picture lands in the 1080x1920 output frame. */
+  slot: [number, number, number, number];
+  /** Width / height of the target slot, so the crop keeps its shape (like the fixed slots today). */
+  aspect: number;
 }

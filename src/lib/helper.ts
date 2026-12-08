@@ -31,6 +31,8 @@ export const BLUR_LAYOUT_HELPER_VERSION = '0.6.1';
 export const WATERMARK_HELPER_VERSION = '0.7.0';
 /** Oldest helper with SFX upload and the outro transition at the end of the video. */
 export const OUTRO_HELPER_VERSION = '0.8.0';
+/** Oldest helper with multi-layer layouts (custom 9:16, more game layers) and the audio boost. */
+export const LAYERS_HELPER_VERSION = '0.9.0';
 
 /** Outro transition styles for the end of the video. */
 export type OutroTransition = 'fade' | 'blur' | 'slide_up';
@@ -76,7 +78,7 @@ export interface ExportParams {
   end?: number;
   /** Scenes joined in this order into one video (helper 0.5.0+). */
   segments?: Span[];
-  aspectRatio: '16:9' | '9:16_blur' | '9:16_crop' | '9:16_gaming';
+  aspectRatio: '16:9' | '9:16_blur' | '9:16_crop' | '9:16_gaming' | '9:16_custom';
   captionStyle: 'viral' | 'box' | 'classic' | 'neon' | 'none';
   captionPosition?: 'bottom' | 'center' | 'top';
   /** Caption cues timed from the start of the final video; the helper draws them. */
@@ -85,8 +87,16 @@ export interface ExportParams {
   watermark?: WatermarkPayload;
   /** Preview of this clip; its face path is reused so the export frames like the preview. */
   previewId?: string;
-  /** Gamer mode: the gameplay and webcam areas; a null area is found automatically / centred. */
+  /**
+   * Gamer mode: the gameplay and webcam areas; a null area is found automatically / centred.
+   * Helper 0.9.0+ also accepts `layers`, which supersedes this.
+   */
   gaming?: { face: Box | null; game: Box | null; faceTop: boolean };
+  /** Multi-layer layout (helper 0.9.0+): each region of the source placed into an output slot.
+   * A null crop means automatic: face detection for a face area, the whole frame otherwise. */
+  layers?: { id: string; kind: 'game' | 'face' | 'custom'; label: string; crop: Box | null; slot: Box; aspect: number }[];
+  /** Boost the exported audio by +15 dB (helper 0.9.0+). */
+  audioBoost?: boolean;
   /** Rendered via `/sfx` upload; referenced by id here. */
   sfxId?: string;
   /** The outro transition: fade the end of the video out over this many seconds. */

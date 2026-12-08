@@ -156,6 +156,10 @@ klip pada ~0,6 detik terakhir — audio klipnya sendiri diturunkan selama transi
 menonjol sebagai penutup. SFX diunggah tiap render dan tidak disimpan lintas ekspor. Butuh
 helper 0.8.0 atau lebih baru.
 
+Di panel yang sama ada **Audio**: toggle **Naikkan audio +15 dB** (default nyala) yang
+memberi gain 15 dB pada hasil ekspor — berguna untuk klip YouTube yang suaranya pelan.
+Butuh helper 0.9.0 atau lebih baru.
+
 Saat **Mulai Render Video**, helper:
 
 1. Mengunduh hanya potongan klip itu, maksimal 1080p. Potongan diambil langsung per
@@ -202,21 +206,28 @@ menggabungkan ulang (beberapa detik), dan adegan yang sudah dipratinjau sendiri 
 diunduh lagi. Total kompilasi maksimal 10 menit (Shorts dan Reels maks. 3 menit). File
 .SRT/.VTT/.ASS juga mengikuti urutan adegan. Butuh helper 0.5.0 atau lebih baru.
 
-## Mode gamer
+## Mode gamer & custom layout
 
-Format **Vertikal, mode gamer** untuk video game dengan kamera wajah (webcam) di pojok:
-gameplay mengisi 2/3 layar dan kamera wajah 1/3 sisanya, di bawah atau di atas (pilih
-**Posisi kamera**). Caption selalu berada di area gameplay, jadi tidak menutupi wajah.
+Format **Vertikal, mode gamer** untuk video game dengan kamera wajah (webcam): gameplay
+mengisi 2/3 layar dan kamera wajah 1/3 sisanya, di bawah atau di atas (pilih **Posisi
+kamera**). Caption selalu berada di area gameplay, jadi tidak menutupi wajah.
+
+Ada juga format **Vertikal, custom layout** (baru, helper 0.9.0+): susun sampai **8 layer**
+di frame 9:16, masing-masing memakai area tertentu dari video yang sama. Posisi, ukuran,
+dan urutan tumpukannya bebas. Format mode gamer juga memakai sistem layer yang sama, jadi
+kamu bisa menambah lebih banyak area di luar gameplay+kamera lama.
 
 - Helper mencari kamera wajah sendiri: wajah yang diam di satu tempat paling lama (wajah
   di dalam game datang dan pergi). Gameplay diambil dari tengah layar setinggi penuh.
-- Kurang pas? Di pratinjau, tekan **Atur area**, lalu geser kotak **Kamera** dan
-  **Gameplay** (seret sudut kanan bawah untuk ukuran; bisa juga dengan tombol panah dan
-  +/−). Bentuk kotak selalu mengikuti slotnya, dan hasil ekspor memotong persis seperti itu.
-- Area yang kamu atur disimpan per video, jadi dipakai untuk semua klip dari video itu,
-  termasuk ekspor massal. **Kembali ke otomatis** menghapusnya.
+- Kurang pas? Di pratinjau, tekan **Atur area**: geser kotak tiap layer (seret sudut kanan
+  bawah untuk ukuran; bisa juga dengan tombol panah dan +/−). **+ Tambah layer** menambah
+  area baru (sampai 8), tombol **↑ ↓** mengubah urutan tumpukan, dan **hapus** membuangnya
+  (minimal 2 layer). Layer kamera tanpa area manual tetap dicari otomatis.
+- Layout yang kamu atur disimpan per video, jadi dipakai untuk semua klip dari video itu,
+  termasuk ekspor massal. **Kembali ke otomatis** menghapus aturan tangan.
 
-Butuh helper 0.6.0 atau lebih baru.
+Butuh helper 0.6.0 atau lebih baru untuk mode gamer lama; fitur layer (tambah layer,
+custom layout, audio +15 dB) butuh helper 0.9.0 atau lebih baru.
 
 ## Ekspor massal
 
@@ -225,7 +236,7 @@ format dan caption yang sama. Pilih klipnya, lalu **Render**. Helper mengerjakan
 satu; tiap klip bisa diunduh begitu selesai, atau semuanya sekaligus lewat **Unduh semua
 (.zip)**. Nama file diberi nomor sesuai daftar klip (`01 - Judul.mp4`), jadi urutannya
 tetap. Jalur wajah dan kamera dari pratinjau yang sudah pernah dibuka dipakai ulang.
-Butuh helper 0.6.0 atau lebih baru.
+Butuh helper 0.6.0 atau lebih baru (custom layout & audio +15 dB butuh helper 0.9.0+).
 
 ## Pengembangan
 
@@ -258,3 +269,4 @@ ketebalan garis untuk semua; tidak ada emoji sebagai ikon.
 
 - Pratinjau area crop "Ikuti Wajah" langsung di editor, dan layout split untuk dua pembicara.
 - Tahap 3: input file video lokal dengan transkripsi Whisper di browser, suara hook, efek, musik.
+- Animasi bezier halus pada gerakan layer custom saat render (bukan hanya hard cut antar posisi).

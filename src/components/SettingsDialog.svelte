@@ -108,9 +108,13 @@
             <option value="9:16_blur">Vertikal, latar blur</option>
             <option value="9:16_crop">Vertikal, ikuti wajah</option>
             <option value="9:16_gaming">Vertikal, mode gamer</option>
+            <option value="9:16_custom">Vertikal, custom layout</option>
             <option value="16:9">Horizontal, asli</option>
           </select>
         </label>
+        <div class="switch-cell">
+          <Switch bind:checked={settings.audioBoost}>Naikkan audio +15 dB saat ekspor</Switch>
+        </div>
         <label>
           <span class="label">Gaya caption default</span>
           <select bind:value={settings.captionStyle}>

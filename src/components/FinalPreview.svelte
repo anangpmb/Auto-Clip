@@ -10,14 +10,15 @@
   import {
     centerCropX,
     cropXAt,
-    FACE_ASPECT,
     fitBox,
     FULL_FRAME,
-    GAME_ASPECT,
     gamingCaptionArea,
     layoutFor,
+    MAX_LAYERS,
+    MIN_LAYERS,
     type Box,
   } from '../lib/preview';
+  import type { Layer } from '../lib/types';
   import { fmtTime } from '../lib/transcript';
 
   interface Props {
@@ -35,11 +36,9 @@
     captionPosition: CaptionPosition;
     /** The helper's id for this preview; the export reuses its face path. */
     previewId?: string;
-    /** Gamer mode areas set by hand (null: found automatically / centred) and where the webcam goes. */
-    faceBox?: Box | null;
-    gameBox?: Box | null;
-    faceTop?: boolean;
-    /** Out: the webcam the helper found, so the export uses the same one. */
+    /** The multi-layer layout for gamer/custom previews, edited with "Atur area". */
+    layers?: Layer[];
+    /** Gamer mode: the webcam the helper found, so an automatic face layer uses the same one. */
     detectedFace?: Box | null;
   }
   let {
@@ -53,9 +52,7 @@
     captionStyle,
     captionPosition,
     previewId = $bindable(''),
-    faceBox = $bindable(null),
-    gameBox = $bindable(null),
-    faceTop = false,
+    layers = $bindable([] as Layer[]),
     detectedFace = $bindable(null),
   }: Props = $props();
 
@@ -66,7 +63,6 @@
 
   let video = $state<HTMLVideoElement | null>(null);
   let backdrop = $state<HTMLCanvasElement | null>(null);
-  let faceCanvas = $state<HTMLCanvasElement | null>(null);
   let frameH = $state(0);
   let frameW = $state(0);
   let time = $state(0);
@@ -91,28 +87,32 @@
   const sceneKey = $derived(JSON.stringify(scenes.map((s) => [+s.start.toFixed(2), +s.end.toFixed(2)])));
   const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  // Gamer mode: both areas in their slot's shape, exactly as the export will crop them.
-  const gaming = $derived(layout === 'gaming');
+  // Multi-layer layouts (gamer mode, custom): each layer crops a region of the source into
+  // a slot. An automatic face layer uses the webcam the helper found.
+  const layered = $derived(layout === 'gaming' || layout === 'custom');
   $effect(() => {
     detectedFace = status?.facecam?.box ?? null;
   });
-  const gameFit = $derived(fitBox(gameBox ?? FULL_FRAME, srcW, srcH, GAME_ASPECT));
-  const faceFit = $derived(fitBox(faceBox ?? detectedFace ?? FULL_FRAME, srcW, srcH, FACE_ASPECT));
-  /** The video sized and placed so the gameplay area fills the top (or bottom) two thirds. */
-  const gameView = $derived.by(() => {
-    const paneH = (frameH * 2) / 3;
-    const w = frameW / gameFit[2];
-    const h = paneH / gameFit[3];
-    return { w, h, x: -gameFit[0] * w, y: (faceTop ? frameH / 3 : 0) - gameFit[1] * h };
-  });
+
+  /** One layer's video placings: the source is scaled so its `crop` fills the layer's slot. */
+  function layerView(l: Layer) {
+    const crop = l.crop ?? (l.kind === 'face' ? detectedFace ?? FULL_FRAME : FULL_FRAME);
+    const slot = l.slot;
+    const paneW = frameW * slot[2];
+    const paneH = frameH * slot[3];
+    const w = paneW / (crop[2] || 1);
+    const h = paneH / (crop[3] || 1);
+    return { w, h, x: slot[0] * frameW - crop[0] * w, y: slot[1] * frameH - crop[1] * h };
+  }
 
   const note = $derived.by(() => {
     if (!ready) return null;
     const scan = status?.crop_state;
-    if (aspect === '9:16_gaming') {
+    if (aspect === '9:16_gaming' || aspect === '9:16_custom') {
       if (scan === 'pending' || scan === 'running')
         return { busy: true, text: `Mencari kamera wajah… ${status?.crop_progress ?? 0}%.` };
-      if (faceBox) return { busy: false, text: 'Area kamera diatur manual.' };
+      const faceLayer = layers.find((l) => l.kind === 'face');
+      if (faceLayer?.crop) return { busy: false, text: 'Area kamera diatur manual.' };
       if (detectedFace) return { busy: false, text: 'Kamera wajah ditemukan otomatis. Geser lewat "Atur area" kalau kurang pas.' };
       if (scan === 'unavailable') return { busy: false, text: 'Deteksi wajah belum terpasang di helper. Atur area kamera secara manual.' };
       return { busy: false, text: 'Kamera wajah tidak terdeteksi. Atur area kamera secara manual.' };
@@ -203,14 +203,15 @@
       // The 9:16 window slides along the face path; the video is as tall as the frame.
       const x = crop?.keys.length ? cropXAt(crop.keys, t) : centerCropX(srcW, srcH);
       v.style.transform = `translate3d(${((-x * frameH * srcW) / srcH).toFixed(2)}px, 0, 0)`;
-    } else if (layout === 'gaming') {
-      v.style.transform = `translate3d(${gameView.x.toFixed(2)}px, ${gameView.y.toFixed(2)}px, 0)`;
+    } else if (layered) {
+      // The video is positioned per layer; the draw functions move it for each layer's crop.
+      v.style.transform = 'translate3d(0, 0, 0)';
     } else {
       v.style.transform = '';
     }
     if (v.readyState < 2) return;
     if (layout === 'blur' && backdrop) drawBackdrop(v, backdrop);
-    if (layout === 'gaming' && faceCanvas) drawFace(v, faceCanvas);
+    if (layered) drawLayers(v);
   }
 
   /** The source scaled to cover the frame, as ffmpeg does before blurring it; CSS adds the blur. */
@@ -225,25 +226,44 @@
     ctx.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, c.width, c.height);
   }
 
-  /** The webcam area, scaled into the camera third of the frame. */
-  function drawFace(v: HTMLVideoElement, c: HTMLCanvasElement) {
-    const ctx = c.getContext('2d');
-    const vw = v.videoWidth;
-    const vh = v.videoHeight;
-    if (!ctx || !vw || !vh) return;
-    const dpr = Math.min(2, devicePixelRatio || 1);
-    const cw = Math.max(1, Math.round(frameW * dpr));
-    const ch = Math.max(1, Math.round((frameH / 3) * dpr));
-    if (c.width !== cw || c.height !== ch) [c.width, c.height] = [cw, ch];
-    const [x, y, w, h] = faceFit;
-    ctx.drawImage(v, x * vw, y * vh, w * vw, h * vh, 0, 0, cw, ch);
+  /** Redraw every layer's slot from the video's current frame. */
+  function drawLayers(v: HTMLVideoElement) {
+    for (const l of layers) {
+      const c = layerPanes.get(l.id);
+      if (!c) continue;
+      const vw = v.videoWidth;
+      const vh = v.videoHeight;
+      if (!vw || !vh) return;
+      const ctx = c.getContext('2d');
+      if (!ctx) continue;
+      const dpr = Math.min(2, devicePixelRatio || 1);
+      const cw = Math.max(1, Math.round(frameW * l.slot[2] * dpr));
+      const ch = Math.max(1, Math.round(frameH * l.slot[3] * dpr));
+      if (c.width !== cw || c.height !== ch) [c.width, c.height] = [cw, ch];
+      const crop = l.crop ?? (l.kind === 'face' ? detectedFace ?? FULL_FRAME : FULL_FRAME);
+      const [x, y, w, h] = crop;
+      ctx.drawImage(v, x * vw, y * vh, w * vw, h * vh, 0, 0, cw, ch);
+    }
   }
 
-  // Repaint when the layout, the face path, the areas or the frame size change, also while paused.
+  const layerPanes = new Map<string, HTMLCanvasElement>();
+  /** Registers a layer's preview canvas; keeps the map in sync when a layer id changes. */
+  function paneAction(node: HTMLCanvasElement, l: Layer) {
+    layerPanes.set(l.id, node);
+    return {
+      update: (nl: Layer) => {
+        if (nl.id !== l.id) {
+          layerPanes.delete(l.id);
+          layerPanes.set(nl.id, node);
+        }
+      },
+      destroy: () => layerPanes.delete(l.id),
+    };
+  }
+  // Repaint when the layout, the face path, the layers or the frame size change, also while paused.
   $effect(() => {
-    void gameView;
-    void faceFit;
-    void faceCanvas;
+    void layers;
+    void detectedFace;
     if (video) paint(video.currentTime);
   });
 
@@ -290,6 +310,53 @@
     v.currentTime = t;
     paint(t);
   }
+  /** The webcam slot on top means the gameplay area is the lower two thirds. */
+  function faceTopOf(ls: Layer[]) {
+    const face = ls.find((l) => l.kind === 'face');
+    return face ? face.slot[1] < 0.5 : false;
+  }
+
+  const pct = (v: number) => `${(v * 100).toFixed(3)}%`;
+
+  // Editing the layers.
+  function editLayer(l: Layer) {
+    const i = layers.findIndex((x) => x.id === l.id);
+    if (i >= 0) layers[i] = l;
+    layers = [...layers];
+  }
+  function addLayer() {
+    if (layers.length >= MAX_LAYERS) return;
+    const id = `layer-${Date.now().toString(36)}`;
+    const n = layers.length + 1;
+    const cols = Math.ceil(n / 2);
+    const rows = Math.ceil(n / cols);
+    const i = layers.length;
+    const cw = 1 / cols;
+    const ch = 1 / rows;
+    layers = [
+      ...layers,
+      {
+        id,
+        kind: 'custom',
+        label: `Layer ${n}`,
+        crop: [0, 0, 1, 1],
+        slot: [(i % cols) * cw, Math.floor(i / cols) * ch, cw, ch],
+        aspect: 9 / 16,
+      },
+    ];
+  }
+  function removeLayer(id: string) {
+    if (layers.length <= MIN_LAYERS) return;
+    layers = layers.filter((l) => l.id !== id);
+  }
+  function moveLayer(id: string, dir: -1 | 1) {
+    const i = layers.findIndex((l) => l.id === id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= layers.length) return;
+    const next = [...layers];
+    [next[i], next[j]] = [next[j], next[i]];
+    layers = next;
+  }
 </script>
 
 <div class="preview">
@@ -303,8 +370,8 @@
         <video
           bind:this={video}
           class="media {layout}"
-          style:width={layout === 'crop' ? `${(frameH * srcW) / srcH}px` : gaming ? `${gameView.w}px` : undefined}
-          style:height={gaming ? `${gameView.h}px` : undefined}
+          style:width={layout === 'crop' ? `${(frameH * srcW) / srcH}px` : layered ? `${layerView(layers[0]).w}px` : undefined}
+          style:height={layered ? `${layerView(layers[0]).h}px` : undefined}
           {src}
           preload="auto"
           playsinline
@@ -327,8 +394,18 @@
           ontimeupdate={(e) => e.currentTarget.paused && paint(e.currentTarget.currentTime)}
           onerror={() => (error = 'Video pratinjau tidak bisa diputar. Coba siapkan ulang.')}
         ></video>
-        {#if gaming}
-          <canvas class="face-pane" class:top={faceTop} bind:this={faceCanvas} aria-hidden="true"></canvas>
+        {#if layered}
+          {#each layers as l (l.id)}
+            <canvas
+              class="layer-pane"
+              style:left={pct(l.slot[0])}
+              style:top={pct(l.slot[1])}
+              style:width={pct(l.slot[2])}
+              style:height={pct(l.slot[3])}
+              use:paneAction={l}
+              aria-hidden="true"
+            ></canvas>
+          {/each}
         {/if}
         <CaptionOverlay
           {cues}
@@ -340,7 +417,7 @@
           position={captionPosition}
           exact
           {vertical}
-          area={gaming ? gamingCaptionArea(faceTop) : null}
+          area={aspect === '9:16_gaming' ? gamingCaptionArea(faceTopOf(layers)) : null}
         />
         <SourceWatermark {watermark} />
         <button class="hit" onclick={toggle} aria-label={playing ? 'Jeda pratinjau' : 'Putar pratinjau'}>
@@ -371,14 +448,13 @@
         {video}
         {srcW}
         {srcH}
-        game={gameFit}
-        face={faceFit}
-        gameManual={!!gameBox}
-        faceManual={!!faceBox}
-        onchange={(which, box) => (which === 'game' ? (gameBox = box) : (faceBox = box))}
+        {layers}
+        onchange={editLayer}
+        onadd={addLayer}
+        onremove={removeLayer}
+        onmove={moveLayer}
         onreset={() => {
-          gameBox = null;
-          faceBox = null;
+          layers = layers.map((l) => ({ ...l, crop: l.kind === 'face' ? null : [0, 0, 1, 1] }));
         }}
         ondone={() => (editing = false)}
       />
@@ -412,7 +488,7 @@
       {/if}
     </div>
     <span class="time">{fmtTime(time)} / {fmtTime(total)}</span>
-    {#if gaming}
+    {#if layered}
       <button class="small area-btn" class:on={editing} onclick={() => (editing = !editing)} disabled={!src || !!error} aria-pressed={editing}>
         <Icon name="crop" size={14} /> Atur area
       </button>
@@ -482,7 +558,8 @@
     object-fit: contain;
   }
   .media.crop,
-  .media.gaming {
+  .media.gaming,
+  .media.custom {
     inset: 0 auto auto 0;
     max-width: none;
     object-fit: fill;
@@ -491,17 +568,10 @@
   .media.crop {
     bottom: 0;
   }
-  .face-pane {
+  .layer-pane {
     position: absolute;
-    left: 0;
-    top: calc(100% * 2 / 3);
     z-index: 1;
-    width: 100%;
-    height: calc(100% / 3);
     background: #000;
-  }
-  .face-pane.top {
-    top: 0;
   }
   .backdrop {
     position: absolute;

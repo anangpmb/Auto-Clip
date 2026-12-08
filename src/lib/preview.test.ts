@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { activeWordIndex, centerCropX, cropXAt, FACE_ASPECT, fitBox, FULL_FRAME, GAME_ASPECT, gamingCaptionArea, layoutFor } from './preview';
+import {
+  activeWordIndex,
+  centerCropX,
+  cropXAt,
+  defaultLayers,
+  FACE_ASPECT,
+  fitBox,
+  FULL_FRAME,
+  GAME_ASPECT,
+  gamingCaptionArea,
+  layoutFor,
+  makeCustomLayer,
+  MAX_LAYERS,
+  MIN_LAYERS,
+} from './preview';
 import type { CaptionCue } from './captions';
 
 describe('layoutFor', () => {
@@ -7,6 +21,7 @@ describe('layoutFor', () => {
     expect(layoutFor('16:9', 1920, 1080)).toBe('fit');
     expect(layoutFor('9:16_blur', 1920, 1080)).toBe('blur');
     expect(layoutFor('9:16_crop', 1920, 1080)).toBe('crop');
+    expect(layoutFor('9:16_custom', 1920, 1080)).toBe('custom');
   });
 
   it('falls back to blur when the source is already narrower than 9:16', () => {
@@ -105,5 +120,31 @@ describe('gamer mode boxes', () => {
     expect(gamingCaptionArea(false)).toEqual({ top: 0, height: 2 / 3 });
     expect(gamingCaptionArea(true)).toEqual({ top: 1 / 3, height: 2 / 3 });
     expect(layoutFor('9:16_gaming', 1920, 1080)).toBe('gaming');
+  });
+});
+
+describe('layers', () => {
+  it('builds the two default gamer layers from the old fixed slots', () => {
+    const [game, face] = defaultLayers(false);
+    expect(game.kind).toBe('game');
+    expect(game.slot).toEqual([0, 0, 1, 2 / 3]);
+    expect(face.kind).toBe('face');
+    expect(face.slot).toEqual([0, 2 / 3, 1, 1 / 3]);
+    expect(face.crop).toBeNull(); // automatic webcam
+  });
+
+  it('puts the webcam on top when asked', () => {
+    const [game, face] = defaultLayers(true);
+    expect(face.slot[1]).toBeLessThan(0.5);
+    expect(game.slot[1]).toBeGreaterThanOrEqual(0.3);
+  });
+
+  it('creates a fresh custom layer inside the limits', () => {
+    const l = makeCustomLayer('x', 'Layer 1');
+    expect(l.id).toBe('x');
+    expect(l.kind).toBe('custom');
+    expect(MIN_LAYERS).toBe(2);
+    expect(MAX_LAYERS).toBe(8);
+    expect(l.slot.length).toBe(4);
   });
 });

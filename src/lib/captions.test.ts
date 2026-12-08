@@ -135,4 +135,10 @@ describe('buildExportCommand', () => {
     expect(cmd).toContain('scale=1080:1280:force_original_aspect_ratio=increase,crop=1080:1280');
     expect(cmd).toContain('subtitles=');
   });
+
+  it('falls back to the centred 9:16 crop for the custom layout on a manual command', () => {
+    const cmd = buildExportCommand('https://youtu.be/xyz', 10.0, 25.5, 'Momen', { aspectRatio: '9:16_custom' });
+    expect(cmd).toContain('crop=ih*9/16:ih,scale=1080:1920');
+    expect(cmd).toContain('-c:a aac');
+  });
 });
