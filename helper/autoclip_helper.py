@@ -409,6 +409,9 @@ YUNET_URL = "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection
 YUNET_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
 OPTIONAL_PACKAGES = (("cv2", "opencv-python-headless"), ("PIL", "pillow"))
 ASPECTS = ("16:9", "9:16_blur", "9:16_crop", "9:16_gaming", "9:16_custom")
+# One entry per aspect: how the source is placed in the output frame (see layout_graph).
+LAYOUTS = {"16:9": "fit", "9:16_blur": "blur", "9:16_crop": "crop",
+           "9:16_gaming": "gaming", "9:16_custom": "custom"}
 # Gamer mode: gameplay over the top two thirds of the 1080x1920 frame, the webcam in the last third.
 GAME_SLOT = (1080, 1280)
 FACE_SLOT = (1080, 640)
@@ -1858,7 +1861,7 @@ def _run_export_job(job: dict, params: dict):
 
             vertical = aspect != "16:9"
             out_w, out_h = (1080, 1920) if vertical else (1920, 1080)
-            layout = {"16:9": "fit", "9:16_blur": "blur", "9:16_crop": "crop", "9:16_gaming": "gaming"}[aspect]
+            layout = LAYOUTS[aspect]
             iw, ih = metas[0]["width"], metas[0]["height"]
             if layout == "crop" and round(ih * 9 / 16) // 2 * 2 > iw:
                 layout = "blur"  # the source is already narrower than 9:16
@@ -1935,9 +1938,13 @@ def _run_export_job(job: dict, params: dict):
                                     notes.append(facecam_note)
                         per_scene.append(c)
                     boxes[i] = boxes_to_pixels(per_scene, m["width"], m["height"], out_w, out_h)
-                # Captions stay over the gameplay, never on the camera.
-                game_slot = next((ly["slot"] for ly in layers if ly["kind"] == "game"), [0.0, 0.0, 1.0, 2 / 3])
-                area = (round(game_slot[1] * out_h), round(game_slot[3] * out_h))
+                # In gamer mode captions stay over the gameplay, never on the camera. The custom
+                # layout has no fixed gameplay slot, so its captions use the whole frame, like
+                # the preview does.
+                if layout == "gaming":
+                    game_slot = next((ly["slot"] for ly in layers if ly["kind"] == "game"),
+                                     [0.0, 0.0, 1.0, 2 / 3])
+                    area = (round(game_slot[1] * out_h), round(game_slot[3] * out_h))
 
             captions = None
             if cues:
